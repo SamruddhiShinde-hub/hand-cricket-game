@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { io, Socket } from "socket.io-client";
 
 type Phase =
@@ -12,6 +12,7 @@ type Mode = "COMPUTER" | "FRIEND" | null;
 
 const LOCAL_PLAYER_ID = "you";
 const COMPUTER_ID = "computer";
+const MOVE_TIMEOUT_SECONDS = 3;
 
 export default function HandCricket() {
   const socketRef = useRef<Socket | null>(null);
@@ -29,6 +30,7 @@ export default function HandCricket() {
   } | null>(null);
   const [hasMoved, setHasMoved] = useState(false);
   const [innings, setInnings] = useState(1);
+  const [countdown, setCountdown] = useState<number | null>(null);
 
   const startComputerGame = () => {
     setMode("COMPUTER");
@@ -58,7 +60,7 @@ export default function HandCricket() {
     setInnings(1);
   };
 
-  const finishComputerGame = (finalScores: Record<string, number>) => {
+  const finishComputerGame = useCallback((finalScores: Record<string, number>) => {
     const userScore = finalScores[LOCAL_PLAYER_ID] ?? 0;
     const computerScore = finalScores[COMPUTER_ID] ?? 0;
 
@@ -69,7 +71,7 @@ export default function HandCricket() {
     }
 
     setPhase("GAME_OVER");
-  };
+  }, []);
 
   useEffect(() => {
     if (mode !== "FRIEND") return;
@@ -90,6 +92,7 @@ export default function HandCricket() {
     socket.on("game_start", ({ batter, scores }) => {
       setBatter(batter);
       setScores(scores);
+      setHasMoved(false);
       setPhase("PLAYING");
       setMessage("Game on! Choose a number.");
     });
@@ -115,6 +118,7 @@ export default function HandCricket() {
       setTarget(target);
       setBatter(newBatter);
       setScores(scores);
+      setHasMoved(false);
       setInnings(2);
       setMessage(`Innings break! Target: ${target}`);
     });
@@ -146,7 +150,7 @@ export default function HandCricket() {
       : Object.keys(scores).find((id) => id !== myId) ?? "";
   const oppScore = scores[oppId] ?? 0;
 
-  const handleComputerMove = (num: number) => {
+  const handleComputerMove = useCallback((num: number) => {
     if (phase !== "PLAYING") return;
 
     const computerMove = Math.floor(Math.random() * 6) + 1;
@@ -195,9 +199,9 @@ export default function HandCricket() {
         setPhase("GAME_OVER");
       }
     }
-  };
+  }, [batter, finishComputerGame, innings, phase, scores, target]);
 
-  const handleMove = (num: number) => {
+  const handleMove = useCallback((num: number) => {
     if (mode === "COMPUTER") {
       handleComputerMove(num);
       return;
@@ -207,7 +211,38 @@ export default function HandCricket() {
     socketRef.current.emit("play_move", { move: num });
     setHasMoved(true);
     setMessage("Waiting for opponent...");
-  };
+  }, [handleComputerMove, hasMoved, mode, phase]);
+
+  useEffect(() => {
+    if (phase !== "PLAYING") {
+      setCountdown(null);
+      return;
+    }
+
+    if (mode === "FRIEND" && hasMoved) {
+      setCountdown(null);
+      return;
+    }
+
+    setCountdown(MOVE_TIMEOUT_SECONDS);
+
+    const intervalId = setInterval(() => {
+      setCountdown((prev) => {
+        if (prev === null) return null;
+        return prev > 0 ? prev - 1 : 0;
+      });
+    }, 1000);
+
+    const timeoutId = setTimeout(() => {
+      const autoMove = Math.floor(Math.random() * 6) + 1;
+      handleMove(autoMove);
+    }, MOVE_TIMEOUT_SECONDS * 1000);
+
+    return () => {
+      clearInterval(intervalId);
+      clearTimeout(timeoutId);
+    };
+  }, [batter, handleMove, hasMoved, innings, lastTurn, mode, phase]);
 
   const handlePlayAgain = () => {
     if (mode === "COMPUTER") {
@@ -274,6 +309,11 @@ export default function HandCricket() {
 
         <div className='h-20 flex flex-col justify-center mb-4 bg-slate-700/50 rounded-lg px-4'>
           <p className='text-lg font-semibold'>{message}</p>
+          {phase === "PLAYING" && countdown !== null && (
+            <p className='text-sm text-amber-400 mt-1'>
+              ⏳ Pick a number in {countdown}s
+            </p>
+          )}
           {lastTurn && phase !== "WAITING" && (
             <p className='text-sm text-slate-400 mt-1'>
               Bat{" "}
